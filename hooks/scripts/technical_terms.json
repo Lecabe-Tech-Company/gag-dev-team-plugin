@@ -1,10 +1,14 @@
 {
   "terms": [
+    "cancelled",
+    "ceil",
     "ctx",
     "el",
     "kpis",
     "onload",
+    "preg",
     "src",
+    "stockable",
     "unescape",
     "unshift"
   ]
