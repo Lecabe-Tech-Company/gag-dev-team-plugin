@@ -80,5 +80,34 @@ class TechnicalTermsTests(unittest.TestCase):
         self.assertIn("kpis", bundled["terms"])
 
 
+class InventoryVocabularyTests(unittest.TestCase):
+    def verify(self, identifier):
+        source = f"def {identifier}():\n    return 1\n"
+        return policy.validate_changes([{
+            "path": "inventory.py",
+            "content": source,
+            "added_lines": {1, 2},
+            "path_changed": True,
+        }])
+
+    def test_bundled_inventory_vocabulary_is_accepted_in_identifiers(self):
+        for term in ("stockable", "ceil", "preg", "cancelled"):
+            with self.subTest(term=term):
+                self.assertEqual(self.verify("calculate_" + term), [])
+
+    def test_nearby_unknown_tokens_remain_blocked(self):
+        for term in ("xstockablex", "xceilx", "xpregx", "xcancelledx"):
+            with self.subTest(term=term):
+                diagnostics = self.verify("calculate_" + term)
+                self.assertEqual(len(diagnostics), 1, diagnostics)
+                self.assertIn("'" + term + "'", diagnostics[0])
+                self.assertIn("inventory.py:1:", diagnostics[0])
+
+    def test_registered_term_keeps_mixed_non_english_identifier_blocked(self):
+        diagnostics = self.verify("calculate_stockable_quantidade")
+        self.assertTrue(any("'quantidade'" in item for item in diagnostics), diagnostics)
+        self.assertTrue(all("inventory.py:1:" in item for item in diagnostics), diagnostics)
+
+
 if __name__ == "__main__":
     unittest.main()
