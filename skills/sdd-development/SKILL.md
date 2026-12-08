@@ -35,6 +35,16 @@ Use nomes de métodos e variáveis que expressem sua intenção e comportamento.
 
 Confira a implementação contra os critérios da etapa antes de avançar. Entregue código funcional, legível e de complexidade justificada, acompanhado das evidências exigidas pelo SDD.
 
+## Aplicar as regras de qualidade obrigatórias
+
+Antes de entregar ao QA, confira a implementação contra o guia `references/code-quality-rules.md` desta skill, que traz exemplos de errado e certo para cada regra:
+
+1. **Enums em vez de strings soltas.** Valor de domínio (tipo, grupo, status, situação) não aparece como literal repetido. Procure primeiro um enum existente, como `DefaultHardwareTypesEnum` para tipos de hardware padrão, e reaproveite o valor dele. Só crie um enum novo no módulo da feature quando o conceito não existir, e coloque nele a lógica ligada ao valor (mapeamento, montagem e leitura de chave). Converta texto externo com `tryFrom` e trate o `null`.
+2. **Classes enxutas.** Página, resource ou componente Filament só coordena a tela. Regra de negócio, transação, lock e validação de domínio ficam no serviço do módulo. Closures de action delegam a métodos com nome claro. Não monte HTML em string e remova o código que perdeu o uso com a mudança.
+3. **Tratamento de exceções.** Não remova tratamento de erro existente sem substituto equivalente. Em actions e métodos chamados pela tela, trate o erro, mostre a mensagem e retorne com early return, sem relançar depois de notificar; use `$action->halt()` para manter um modal aberto. Não lance e capture na mesma função. `throw` fica no serviço, para recusar a operação, e na fronteira de confiança, para dado adulterado. Trate `ValidationException` antes de `\Throwable` e registre a falha inesperada.
+
+Descumprir uma dessas regras é motivo de reprovação na revisão.
+
 ## Trabalhar com o investigador / advisor
 
 Use o agente gag-investigador-advisor como braço direito para orientar a execução. Compartilhe a referência e a versão do SDD, os pontos técnicos a esclarecer e as evidências disponíveis. Consulte-o para escolher caminhos adequados, reaproveitar recursos e resolver dúvidas de implementação; ele deve conferir as fontes e devolver orientação fundamentada.
