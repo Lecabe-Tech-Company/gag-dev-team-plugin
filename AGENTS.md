@@ -18,6 +18,17 @@ Para esta checagem, o bit executável, sozinho, não transforma `.env.example` n
 
 Este repositório fonte oficial usa `master`: crie worktree a partir de `origin/master` e PR para `master`. A exigência de `stage/prod` abaixo aplica-se aos projetos atendidos pelo plugin.
 
+## Qualidade de todo código escrito
+
+Vale para qualquer código que o agente escreva ou altere, em qualquer tarefa, e não só nas demandas com SDD:
+
+- **SOLID e Object Calisthenics:** uma responsabilidade por classe e por método; regra de negócio, transação e validação de domínio no serviço, não em página, controller ou action; um nível de indentação por método sempre que possível; nomes que dizem o que o código faz.
+- **Early return:** trate primeiro os casos inválidos, vazios ou já resolvidos com guard clauses e retorne. Não aninhe `if/else` quando um retorno antecipado deixa o caminho principal reto. Não use `else` depois de um `return`.
+- **Tratamento de erros:** não remova tratamento existente sem substituto equivalente. Em código chamado pela tela, trate, mostre a mensagem e retorne; não relance depois de notificar. Não lance e capture na mesma função. Trate o erro específico antes do genérico e registre a falha inesperada; nunca engula exceção em silêncio. `throw` fica no serviço, para recusar a operação, e na fronteira de confiança.
+- **Enums em vez de strings soltas** para valores de domínio, procurando primeiro um enum existente.
+
+Os exemplos de errado e certo estão em [skills/sdd-development/references/code-quality-rules.md](skills/sdd-development/references/code-quality-rules.md).
+
 ## Fontes de consulta
 
 - Para localizar código, símbolos, dependências e relações, use Graphify primeiro. Consulte o grafo e depois confirme os arquivos e linhas indicados. Se faltar grafo, gere-o localmente com `graphify extract . --code-only`.
