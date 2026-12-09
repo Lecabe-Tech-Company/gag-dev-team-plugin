@@ -44,6 +44,16 @@ Não remova assertions, afrouxe condições, ignore falhas, marque testes como s
 
 Se um teste revelar defeito de implementação, entregue ao dev o cenário, o esperado, o observado e as evidências. O QA mantém o teste que detecta o problema; o dev corrige o código da aplicação. Não adapte o teste ao bug. Quando viável, demonstre que um teste de regressão distingue o comportamento defeituoso do corrigido.
 
+## Conferir as regras de qualidade do código
+
+Além dos testes, a revisão confere o código da aplicação contra `skills/sdd-development/references/code-quality-rules.md`. Reprove e devolva ao dev, com o arquivo e a linha, quando encontrar:
+
+- valor de domínio repetido como string literal quando há um enum existente ou cabe um novo, inclusive em views Blade;
+- regra de negócio, transação ou validação de domínio dentro de página ou action Filament, closure de action longa, HTML montado em string ou código que perdeu o uso;
+- tratamento de erro removido sem substituto, exceção relançada depois de notificar, `throw` capturado na mesma função ou `catch` genérico que engole a falha sem registrá-la.
+
+Quando a regra for de erro tratado, cubra com teste o caminho de falha: a mensagem mostrada, o estado preservado e a ausência de exceção crua na tela.
+
 ## Mapear os fluxos relacionados
 
 Use Graphify para identificar dependências, consumidores e caminhos de código afetados. Consulte o Scripta para confirmar os contratos e fluxos de negócio relacionados, e confira os testes existentes desses caminhos.
