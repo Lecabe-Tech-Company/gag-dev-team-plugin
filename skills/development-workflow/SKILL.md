@@ -133,6 +133,17 @@ Para cada página, componente ou ação Filament, consulte obrigatoriamente o t�
 
 A arquitetura é monólito modular MVC com camada de serviço, SOLID e Object Calisthenics. Cada feature é desenvolvida em seu próprio módulo, identificado no SDD.
 
+## 11.1. Aplicar SOLID, Object Calisthenics, early return e tratamento de erros em todo código
+
+Toda escrita ou alteração de código, por qualquer agente e em qualquer tarefa, segue estas regras, mesmo fora de uma demanda com SDD:
+
+1. SOLID e Object Calisthenics: uma responsabilidade por classe e por método, regra de negócio no serviço do módulo, um nível de indentação por método sempre que possível e nomes que expressam a intenção.
+2. Early return: casos inválidos, vazios ou já resolvidos saem primeiro com guard clauses. Sem `if/else` aninhado quando um retorno antecipado resolve, e sem `else` depois de `return`.
+3. Tratamento de erros: não remova tratamento existente sem substituto. Em código chamado pela tela, trate, notifique e retorne, sem relançar depois de notificar. Não lance e capture na mesma função. Trate o específico antes do genérico, registre a falha inesperada e nunca engula exceção em silêncio.
+4. Enums em vez de strings soltas para valores de domínio, procurando primeiro um enum existente.
+
+Os exemplos de errado e certo ficam em `skills/sdd-development/references/code-quality-rules.md`. O QA reprova o código que descumprir essas regras.
+
 ## 12. Testes pertencem ao Revisor / QA e antecedem os PRs
 
 O dev não implementa nem altera testes da demanda; essa responsabilidade é do Revisor / QA, que usa a skill sdd-qa. O dev pode executar testes existentes para diagnóstico e corrige os defeitos de implementação demonstrados pelo QA.
