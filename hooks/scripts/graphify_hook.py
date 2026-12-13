@@ -153,6 +153,8 @@ def analyze_pr(request, binary):
         raise GateError("Nenhum arquivo alterado em relação ao destino; não há escopo para analisar.")
     code, removed, skipped = [], [], []
     changed_code = []
+    sys.path.insert(0, str(ROOT / "hooks/scripts"))
+    from english_code import DICTIONARY_SHA256, LanguageCheckError, analyze_changes, is_excluded_path
     # Ler o commit, não arquivos de trabalho; impede seguir symlinks ou exportar segredos.
     tree = run(["git", "ls-tree", "-r", "-z", head_commit], cwd=root)
     modes = {}
@@ -172,6 +174,10 @@ def analyze_pr(request, binary):
                 raise GateError("Caminho inválido no diff do PR.")
             if relative not in modes:
                 removed.append(relative)
+                continue
+            # Third-party vendor/ code is not analyzed for language, neither to block nor to warn.
+            if is_excluded_path(relative):
+                skipped.append(relative)
                 continue
             if modes[relative] not in (b"100644", b"100755"):
                 raise GateError(f"Não foi possível verificar idioma do arquivo {relative}: tipo de arquivo não suportado.")
@@ -211,18 +217,17 @@ def analyze_pr(request, binary):
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(contents)
             code.append(relative)
-        sys.path.insert(0, str(ROOT / "hooks/scripts"))
-        from english_code import DICTIONARY_SHA256, LanguageCheckError, validate_changes
         try:
-            violations = validate_changes(changed_code, graphify_binary=binary)
+            report = analyze_changes(changed_code, graphify_binary=binary)
         except LanguageCheckError as error:
             raise GateError("Verificação de idioma inconclusiva: " + str(error)) from error
-        if violations:
-            raise GateError("Verificação de idioma reprovada:\n" + "\n".join(violations))
+        if report.blocking:
+            raise GateError("Verificação de idioma reprovada:\n" + "\n".join(report.blocking))
         language_result = {
             "policy": "english-code-v1",
             "dictionary_sha256": DICTIONARY_SHA256,
             "checked": [item["path"] for item in changed_code],
+            "warnings": report.warnings,
             "result": "passed",
         }
         output = root / "graphify-out" / "pr-check" / base
@@ -268,7 +273,10 @@ def analyze_pr(request, binary):
         raise GateError("A branch mudou durante a análise. Repita antes de abrir o PR.")
     if run(["git", "status", "--porcelain", "--untracked-files=normal"], cwd=root).strip():
         raise GateError("graphify-out/ precisa estar ignorado pelo Git antes de abrir o PR.")
-    return f"Graphify e idioma inglês pré-PR concluídos: {len(code)} arquivo(s) de código, {len(removed)} remoção(ões), {len(skipped)} fora da indexação. Registro local: {output / 'check.json'}."
+    warnings_text = ""
+    if report.warnings:
+        warnings_text = " Avisos de idioma (não bloqueiam): " + " | ".join(report.warnings)
+    return f"Graphify e idioma inglês pré-PR concluídos: {len(code)} arquivo(s) de código, {len(removed)} remoção(ões), {len(skipped)} fora da indexação. Registro local: {output / 'check.json'}.{warnings_text}"
 
 
 def respond(event_name, message, deny=False):

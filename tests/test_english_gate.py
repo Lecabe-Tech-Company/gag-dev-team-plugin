@@ -416,10 +416,11 @@ const message = 'Produção acumulada';
         with self.assertRaises(self.hook.GateError):
             self.analyze()
 
-    def test_unknown_identifier_requires_resolution(self):
+    def test_unknown_identifier_is_warned_without_blocking(self):
         self.commit({"orders.py": "def xyzzq_order():\n    return 1\n"})
-        with self.assertRaises(self.hook.GateError):
-            self.analyze()
+        message = self.analyze()
+        self.assertIn("xyzzq", message)
+        self.assertIn("Avisos de idioma", message)
 
     def test_documentation_only_pr_does_not_require_english_prose(self):
         self.commit({"planejamento.md": "# Especificação\nO acompanhamento pode ser em português.\n"})
@@ -542,6 +543,14 @@ function exportRows($workbook, string $sheet): array {
         cls.language = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(cls.language)
 
+    def analyze_source(self, source, path="tests/export_test.php"):
+        return self.language.analyze_changes([{
+            "path": path,
+            "content": source,
+            "added_lines": set(range(1, len(source.splitlines()) + 1)),
+            "path_changed": True,
+        }])
+
     def check_source(self, source, path="tests/export_test.php"):
         return self.language.validate_changes([{
             "path": path,
@@ -593,9 +602,9 @@ $component->assertDontSeeHtml('data-period-alert=');
             ("<?php $component->dont();", "tests/dashboard_test.php"),
         ):
             with self.subTest(source=source, path=path):
-                diagnostics = self.check_source(source, path)
-                self.assertTrue(diagnostics)
-                self.assertIn("'dont'", "\n".join(diagnostics))
+                warnings = self.analyze_source(source, path).warnings
+                self.assertTrue(warnings)
+                self.assertIn("'dont'", "\n".join(warnings))
 
     def test_sheet_output_headers_are_presentation_in_row_assertions(self):
         self.assert_accepted(self.SHEET_HELPER + """

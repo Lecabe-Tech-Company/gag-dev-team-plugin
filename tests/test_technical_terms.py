@@ -31,6 +31,14 @@ class TechnicalTermsTests(unittest.TestCase):
             "path_changed": True,
         }])
 
+    def warnings(self, source):
+        return policy.analyze_changes([{
+            "path": "metrics.py",
+            "content": source,
+            "added_lines": set(range(1, source.count("\n") + 2)),
+            "path_changed": True,
+        }]).warnings
+
     def test_registered_acronym_is_accepted_inside_an_identifier(self):
         self.assertEqual(self.verify("def calculate_kpis():\n    return 1\n"), [])
 
@@ -41,15 +49,15 @@ class TechnicalTermsTests(unittest.TestCase):
         self.assertIn("metrics.py:1:", diagnostics[0])
 
     def test_prefixes_and_word_parts_are_not_registered_by_an_exact_token(self):
-        diagnostics = self.verify("def calculate_xkpisx():\n    return 1\n")
-        self.assertEqual(len(diagnostics), 1, diagnostics)
-        self.assertIn("'xkpisx'", diagnostics[0])
+        warnings = self.warnings("def calculate_xkpisx():\n    return 1\n")
+        self.assertEqual(len(warnings), 1, warnings)
+        self.assertIn("'xkpisx'", warnings[0])
 
     def test_removed_term_is_not_retained_by_dictionary_cache(self):
         self.assertEqual(self.verify("def calculate_kpis():\n    return 1\n"), [])
         self.terms_file.write_text(json.dumps({"terms": []}), encoding="utf-8")
-        diagnostics = self.verify("def calculate_kpis():\n    return 1\n")
-        self.assertTrue(any("'kpis'" in item for item in diagnostics), diagnostics)
+        warnings = self.warnings("def calculate_kpis():\n    return 1\n")
+        self.assertTrue(any("'kpis'" in item for item in warnings), warnings)
 
     def test_missing_terms_file_blocks_even_valid_english_code(self):
         self.terms_file.unlink()
@@ -90,18 +98,28 @@ class InventoryVocabularyTests(unittest.TestCase):
             "path_changed": True,
         }])
 
+    def warnings(self, identifier):
+        source = f"def {identifier}():\n    return 1\n"
+        return policy.analyze_changes([{
+            "path": "inventory.py",
+            "content": source,
+            "added_lines": {1, 2},
+            "path_changed": True,
+        }]).warnings
+
     def test_bundled_inventory_vocabulary_is_accepted_in_identifiers(self):
         for term in ("stockable", "ceil", "preg", "cancelled"):
             with self.subTest(term=term):
                 self.assertEqual(self.verify("calculate_" + term), [])
 
-    def test_nearby_unknown_tokens_remain_blocked(self):
+    def test_nearby_unknown_tokens_are_warned_without_blocking(self):
         for term in ("xstockablex", "xceilx", "xpregx", "xcancelledx"):
             with self.subTest(term=term):
-                diagnostics = self.verify("calculate_" + term)
-                self.assertEqual(len(diagnostics), 1, diagnostics)
-                self.assertIn("'" + term + "'", diagnostics[0])
-                self.assertIn("inventory.py:1:", diagnostics[0])
+                self.assertEqual(self.verify("calculate_" + term), [])
+                warnings = self.warnings("calculate_" + term)
+                self.assertEqual(len(warnings), 1, warnings)
+                self.assertIn("'" + term + "'", warnings[0])
+                self.assertIn("inventory.py:1:", warnings[0])
 
     def test_registered_term_keeps_mixed_non_english_identifier_blocked(self):
         diagnostics = self.verify("calculate_stockable_quantidade")

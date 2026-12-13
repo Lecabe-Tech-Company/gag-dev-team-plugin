@@ -9,13 +9,19 @@ import shutil
 import subprocess
 import sys
 import tomllib
+from enum import Enum
 from pathlib import Path
+from typing import NamedTuple
 
 
 ROOT = Path(__file__).resolve().parent
 DICTIONARY = ROOT / "language_data" / "en_US.txt"
 DICTIONARY_SHA256 = "4ff7e0b6d86763e1e042ffd746e94cdf4432618702deac303a1669e2a838db04"
 TECHNICAL_TERMS_FILE = ROOT / "technical_terms.json"
+PORTUGUESE_DICTIONARY = ROOT / "language_data" / "pt_BR_common.txt"
+# Closed list of Portuguese endings that never occur in English identifiers; applied only to unknown tokens.
+PORTUGUESE_SUFFIXES = ("cao", "coes", "cidade", "dade", "mento", "agem", "mente")
+EXCLUDED_DIRECTORY_SEGMENTS = {"vendor"}
 SUPPORTED_EXTENSIONS = {".py", ".php", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".json", ".toml", ".css", ".sh", ".bash", ".yaml", ".yml"}
 SUPPORTED_EXTENSIONS.add(".blade.php")
 NON_ENGLISH_HOMOGRAPHS = {"nome", "dados", "valor", "valores"}
@@ -96,7 +102,26 @@ TREE_SITTER_LANGUAGES = {
     ".tsx": ("tree_sitter_typescript", "tsx"),
 }
 _DICTIONARY_CACHE = {}
+_ENGLISH_WORDS_CACHE = {}
+_PORTUGUESE_WORDS_CACHE = {}
 _TECHNICAL_TERMS_CACHE = {}
+
+
+class TokenLanguage(Enum):
+    ENGLISH = "english"
+    PORTUGUESE = "portuguese"
+    UNKNOWN = "unknown"
+
+
+class Vocabulary(NamedTuple):
+    english: frozenset
+    portuguese: frozenset
+
+
+class LanguageReport(NamedTuple):
+    """Blocking diagnostics fail the gate; warnings are printed and never fail it."""
+    blocking: list
+    warnings: list
 
 
 class LanguageCheckError(RuntimeError):
@@ -565,7 +590,7 @@ def load_technical_terms():
     return result
 
 
-def load_dictionary():
+def load_english_words():
     try:
         contents = DICTIONARY.read_bytes()
         text = contents.decode("utf-8")
@@ -573,10 +598,8 @@ def load_dictionary():
         raise LanguageCheckError("The bundled English identifier dictionary is unavailable.") from error
     if hashlib.sha256(contents).hexdigest() != DICTIONARY_SHA256:
         raise LanguageCheckError("The bundled English identifier dictionary failed its integrity check.")
-    technical_terms = load_technical_terms()
-    cache_key = (DICTIONARY_SHA256, tuple(sorted(technical_terms)))
-    if cache_key in _DICTIONARY_CACHE:
-        return _DICTIONARY_CACHE[cache_key]
+    if DICTIONARY_SHA256 in _ENGLISH_WORDS_CACHE:
+        return _ENGLISH_WORDS_CACHE[DICTIONARY_SHA256]
     lines = text.splitlines()
     if len(lines) != 109902:
         raise LanguageCheckError("The bundled English identifier dictionary is incomplete.")
@@ -587,9 +610,50 @@ def load_dictionary():
             words.add(word)
     if len(words) < 30000:
         raise LanguageCheckError("The bundled English identifier dictionary is invalid.")
-    dictionary = words | TECHNICAL_WORDS | technical_terms
-    _DICTIONARY_CACHE[cache_key] = dictionary
-    return dictionary
+    _ENGLISH_WORDS_CACHE[DICTIONARY_SHA256] = words
+    return words
+
+
+def _portuguese_entry(line):
+    entry = line.strip()
+    if not entry or entry.startswith("#"):
+        return None
+    if not re.fullmatch(r"[a-z]+", entry):
+        raise LanguageCheckError("The bundled Portuguese identifier list contains an invalid entry.")
+    return entry
+
+
+def load_portuguese_words(english_words):
+    try:
+        contents = PORTUGUESE_DICTIONARY.read_bytes()
+        text = contents.decode("utf-8")
+    except (OSError, UnicodeError) as error:
+        raise LanguageCheckError("The bundled Portuguese identifier list is unavailable or invalid.") from error
+    digest = hashlib.sha256(contents).hexdigest()
+    if digest in _PORTUGUESE_WORDS_CACHE:
+        return _PORTUGUESE_WORDS_CACHE[digest]
+    words = set()
+    for line in text.splitlines():
+        entry = _portuguese_entry(line)
+        if entry is None:
+            continue
+        if entry in words:
+            raise LanguageCheckError("The bundled Portuguese identifier list contains duplicate entries.")
+        # English always wins: a word in both vocabularies would make the gate contradict itself.
+        if entry in english_words or entry in TECHNICAL_WORDS:
+            raise LanguageCheckError("The bundled Portuguese identifier list overlaps the English vocabulary.")
+        words.add(entry)
+    _PORTUGUESE_WORDS_CACHE[digest] = words
+    return words
+
+
+def load_vocabulary():
+    english_words = load_english_words()
+    technical_terms = load_technical_terms()
+    cache_key = (DICTIONARY_SHA256, tuple(sorted(technical_terms)))
+    if cache_key not in _DICTIONARY_CACHE:
+        _DICTIONARY_CACHE[cache_key] = frozenset(english_words | TECHNICAL_WORDS | technical_terms)
+    return Vocabulary(_DICTIONARY_CACHE[cache_key], frozenset(load_portuguese_words(english_words)))
 
 
 def split_identifier(value):
@@ -598,10 +662,31 @@ def split_identifier(value):
     return [piece.lower() for piece in IDENTIFIER_SPLIT_PATTERN.split(separated) if piece]
 
 
-def is_english_word(word, dictionary):
-    if word in NON_ENGLISH_HOMOGRAPHS:
-        return False
-    return word in dictionary
+def is_explicit_portuguese(token, portuguese_words):
+    # Rule (b): accented letters or ç never occur in the ASCII English vocabulary.
+    if not token.isascii():
+        return True
+    # Rule (a): listed Portuguese word that is absent from English.
+    if token in portuguese_words:
+        return True
+    # Rule (c): closed suffix list.
+    return token.endswith(PORTUGUESE_SUFFIXES)
+
+
+def classify_token(token, vocabulary):
+    if token in NON_ENGLISH_HOMOGRAPHS:
+        return TokenLanguage.PORTUGUESE
+    if token in vocabulary.english:
+        return TokenLanguage.ENGLISH
+    if is_explicit_portuguese(token, vocabulary.portuguese):
+        return TokenLanguage.PORTUGUESE
+    return TokenLanguage.UNKNOWN
+
+
+def is_excluded_path(path):
+    """Paths under a directory named exactly `vendor` are third-party code and are not analyzed."""
+    directories = path.replace("\\", "/").split("/")[:-1]
+    return any(segment in EXCLUDED_DIRECTORY_SEGMENTS for segment in directories)
 
 
 def _tokens_for_name(value):
@@ -1378,32 +1463,44 @@ def _path_tokens(path):
     return tokens
 
 
-def _check_identifiers(path, identifiers, added_lines, dictionary):
-    diagnostics = []
+def _record_token(report, path, line_number, token, vocabulary):
+    language = classify_token(token, vocabulary)
+    if language is TokenLanguage.ENGLISH:
+        return
+    if language is TokenLanguage.PORTUGUESE:
+        report.blocking.append(
+            f"{path}:{line_number}: identifier '{token}' looks Portuguese. "
+            "Use an English identifier."
+        )
+        return
+    report.warnings.append(
+        f"{path}:{line_number}: identifier '{token}' is not in the English dictionary (warning). "
+        "Use an English identifier, or register a narrowly scoped technical term for a framework or project contract."
+    )
+
+
+def _check_identifiers(path, identifiers, added_lines, vocabulary, report):
     for line_number, value in identifiers:
         if line_number not in added_lines:
             continue
         for token in _tokens_for_name(value):
-            if not is_english_word(token, dictionary):
-                diagnostics.append(
-                    f"{path}:{line_number}: identifier '{token}' is unknown to the bundled English dictionary. "
-                    "Use an English identifier or add a narrowly scoped technical term."
-                )
-    return diagnostics
+            _record_token(report, path, line_number, token, vocabulary)
 
 
-def validate_changes(changed_files, graphify_binary=None):
-    """Validate `{path, content, added_lines, path_changed}` records from a PR diff."""
-    dictionary = load_dictionary()
-    diagnostics = []
+def analyze_changes(changed_files, graphify_binary=None):
+    """Return blocking diagnostics and warnings for `{path, content, added_lines, path_changed}` records from a PR diff."""
+    vocabulary = load_vocabulary()
+    report = LanguageReport(blocking=[], warnings=[])
     tree_sitter_sources = {}
     expression_offsets = {}
     scripts_by_path = {}
     for changed_file in changed_files:
         path = changed_file["path"]
+        if is_excluded_path(path):
+            continue
         content = changed_file.get("content")
         if changed_file.get("path_changed"):
-            diagnostics.extend(_check_identifiers(path, [(1, token) for token in _path_tokens(path)], {1}, dictionary))
+            _check_identifiers(path, [(1, token) for token in _path_tokens(path)], {1}, vocabulary, report)
         if content is None:
             continue
         extension = Path(path).suffix.lower()
@@ -1433,15 +1530,25 @@ def validate_changes(changed_files, graphify_binary=None):
         else:
             tree_sitter_sources[path] = content
             identifiers = []
-        diagnostics.extend(_check_identifiers(path, identifiers, set(added_lines), dictionary))
+        _check_identifiers(path, identifiers, set(added_lines), vocabulary, report)
     parsed_sources = _parse_tree_sitter_files(tree_sitter_sources, graphify_binary, expression_offsets)
     for changed_file in changed_files:
         path = changed_file["path"]
+        if is_excluded_path(path):
+            continue
         for source_path in [path, *scripts_by_path.get(path, [])]:
             if source_path in parsed_sources:
                 identifiers = [(item["line"], item["name"]) for item in parsed_sources[source_path]]
-                diagnostics.extend(_check_identifiers(path, identifiers, set(changed_file["added_lines"]), dictionary))
-    return list(dict.fromkeys(diagnostics))
+                _check_identifiers(path, identifiers, set(changed_file["added_lines"]), vocabulary, report)
+    return LanguageReport(
+        blocking=list(dict.fromkeys(report.blocking)),
+        warnings=list(dict.fromkeys(report.warnings)),
+    )
+
+
+def validate_changes(changed_files, graphify_binary=None):
+    """Blocking diagnostics only; the stable contract for callers that ignore warnings."""
+    return analyze_changes(changed_files, graphify_binary).blocking
 
 
 if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "parse-tree-sitter":
