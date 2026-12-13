@@ -16,3 +16,8 @@ SHA256: 090575a131b4260926c7a6b30a90aca0f5db5fbb5c46778e0c5855227bf6ebc3
 
 The checker loads lowercase ASCII alphabetic entries. Technical vocabulary and
 project-context homograph restrictions are explicit in english_code.py.
+
+pt_BR_common.txt: curated list of common Portuguese words used in code identifiers
+(ESP-154, decision D1 option b). Written by the GAG Dev Team, not copied from an
+upstream dictionary, so no third-party license applies. Entries that also exist in
+en_US.txt or TECHNICAL_WORDS are rejected by english_code.py at load time.
