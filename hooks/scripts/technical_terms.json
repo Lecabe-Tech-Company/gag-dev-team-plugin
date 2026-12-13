@@ -1,15 +1,23 @@
 {
   "terms": [
+    "bcrypt",
     "cancelled",
     "ceil",
+    "crm",
     "ctx",
     "el",
+    "historicals",
     "kpis",
     "onload",
     "preg",
+    "selectable",
+    "sprintf",
     "src",
     "stockable",
+    "toggleable",
     "unescape",
+    "uniqid",
+    "unmount",
     "unshift"
   ]
 }
