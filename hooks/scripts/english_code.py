@@ -104,6 +104,7 @@ class LanguageCheckError(RuntimeError):
 
 
 _BLADE_DIRECTIVES_WITH_ARGUMENTS = {
+    "livewire",
     "auth", "can", "cannot", "cannotany", "canany", "checked", "class", "component",
     "else", "elseif", "env", "error", "extends", "foreach", "guest", "if",
     "isset", "json", "method", "props", "selected", "section", "slot", "switch", "unless",
@@ -125,18 +126,22 @@ _BLADE_END_SWITCH = "endswitch"
 
 
 _BLADE_SCRIPT_TAG = re.compile(r"<\s*/?\s*script\b", re.I)
-_BLADE_SCRIPT_OPEN = re.compile(r"""<script(?:\s+type\s*=\s*(?:"(?:module|text/javascript)"|'(?:module|text/javascript)'))?\s*>""", re.I)
+_BLADE_SCRIPT_OPEN = re.compile(
+    r"""<script(?:\s+type\s*=\s*(?:"(?:module|text/javascript)"|'(?:module|text/javascript)')"""
+    r"""|\s+@if \(filled\(\$cspNonce\)\) nonce="{{ \$cspNonce }}" @endif)?\s*>""", re.I)
 _BLADE_SCRIPT_CLOSE = re.compile(r"</\s*script\b[^>]*>", re.I)
 _BLADE_SCRIPT_WRAPPER = re.compile(r"@script\b")
 _BLADE_SCRIPT_WRAPPER_END = re.compile(r"\s*@endscript\b")
 _BLADE_SCRIPT_MARKUP = re.compile(r"<\?|{{--|{{|{!!|@[A-Za-z][A-Za-z0-9_]*")
-_BLADE_SCRIPT_JSON = re.compile(r"@json[ \t]*\(")
+_BLADE_SCRIPT_JSON = re.compile(r"@(?:json|js)[ \t]*\(")
 _BLADE_EXECUTABLE_ATTRIBUTE = re.compile(
-    r"(?:x-(?:data|show|if|text|html|model)(?:\.[\w-]+)?|"
+    r"(?:x-(?:data|show|if|text|html|model|effect)(?:\.[\w-]+)?|"
     r"x-(?:on|bind):[\w:-]+(?:\.[\w-]+)*|@[A-Za-z][\w:-]*(?:\.[\w-]+)*|"
     r":[\w:-]+|on[a-z]+)\Z",
     re.I,
 )
+_BLADE_TAG_NAME = re.compile(r"<(?:x-[\w:-]+(?:\.[\w-]+)+|[A-Za-z][\w:-]*)")
+_BLADE_HREF = re.compile(r"\{\{\s*\\Filament\\Support\\generate_href_html\(\$\w+\)\s*\}\}")
 _BLADE_TAG_ATTRIBUTE = re.compile(
     r"\s+(?P<name>[^\s=/>()[\]{}'\"]+)(?:\s*=\s*(?P<value>\"[^\"]*\"|'[^']*'|[^\s>]+))?"
 )
@@ -204,8 +209,13 @@ def _blade_script_source(content, index, path):
         end = wrapper_end.end()
 
     body = content[opening.end():closing.start()]
-    javascript = ["\n" * content.count("\n", 0, opening.end())]
-    php = [_blank_source(content[index:opening.end()])]
+    php, script = _blade_embedded_js(body, content.count("\n", 0, opening.end()), path)
+    return end, _blank_source(content[index:opening.end()]) + php + _blank_source(content[closing.start():end]), script
+
+
+def _blade_embedded_js(body, line_offset, path):
+    javascript = ["\n" * line_offset]
+    php = []
     expressions = []
     offset = len(javascript[0])
     cursor = 0
@@ -229,13 +239,13 @@ def _blade_script_source(content, index, path):
         cursor = close_at + 1
 
     javascript.append(body[cursor:])
-    php.append(_blank_source(body[cursor:] + content[closing.start():end]))
-    return end, "".join(php), ("".join(javascript), expressions)
+    php.append(_blank_source(body[cursor:]))
+    return "".join(php), ("".join(javascript), expressions)
 
 
 def _blade_opening_tags(content, script_ranges, path):
     tags = []
-    for opening in re.finditer(r"<[A-Za-z][\w:-]*", content):
+    for opening in _BLADE_TAG_NAME.finditer(content):
         if any(start < opening.start() < end for start, end in script_ranges):
             continue
         quote = None
@@ -288,15 +298,24 @@ def _blade_sources(content, path):
         comment_ranges.append((comment_open, comment_close + 4))
         comment_start = comment_close + 4
 
+    comments = dict(comment_ranges)
     for tag_start, _, tag_content in reversed(_blade_opening_tags(content, script_ranges + comment_ranges, path)):
         if re.match(r"<\s*(?:script|style)\b", tag_content, re.I):
             continue
-        tag_name = re.match(r"<[A-Za-z][\w:-]*", tag_content)
+        tag_name = _BLADE_TAG_NAME.match(tag_content)
         if not tag_name:
             continue
         attributes = []
         cursor = tag_name.end()
         while cursor < len(tag_content) - 1:
+            if tag_start + cursor in comments:
+                cursor = comments[tag_start + cursor] - tag_start
+                continue
+            # Keep Filament's generated link in the PHP source for identifier checks.
+            href = _BLADE_HREF.match(tag_content, cursor)
+            if href:
+                cursor = href.end()
+                continue
             match = _BLADE_TAG_ATTRIBUTE.match(tag_content, cursor)
             if not match:
                 if tag_content[cursor].isspace() or tag_content[cursor] == "/":
@@ -306,6 +325,8 @@ def _blade_sources(content, path):
             cursor = match.end()
             attribute_name = match.group("name")
             lowered_name = attribute_name.lower()
+            if lowered_name == "x-cloak":
+                continue
             if lowered_name.startswith("@") and not match.group("value"):
                 directive_cursor = cursor
                 while directive_cursor < len(tag_content) and tag_content[directive_cursor].isspace():
@@ -338,7 +359,7 @@ def _blade_sources(content, path):
             normalized_expression = re.sub(r"&#(?:0*10|x0*a);", " ", raw_expression, flags=re.I)
             normalized_expression = re.sub(r"&#(?:0*13|x0*d);", " ", normalized_expression, flags=re.I)
             expression = html.unescape(normalized_expression)
-            if re.search(r"\{\{|\{!!|@(?:json|js|entangle)\b", expression):
+            if re.search(r"\{\{|\{!!|@(?:json|entangle)\b", expression):
                 raise LanguageCheckError(f"Cannot verify changed Blade file '{path}': unsupported Blade expression inside an Alpine or JavaScript attribute.")
             value_start = match.start("value") + 1
             source_offset = tag_start + value_start
@@ -348,9 +369,16 @@ def _blade_sources(content, path):
                 javascript = "(() => { " + expression + "\n})();"
             else:
                 javascript = "const __alpine_expression = (" + expression + ");"
-            scripts.append((line_prefix + javascript, []))
             absolute_start = tag_start + match.start()
             absolute_end = tag_start + match.end()
+            if re.search(r"@js\b", expression):
+                if javascript.count("\n") != raw_expression.count("\n"):
+                    raise LanguageCheckError(f"Cannot preserve source lines while analyzing Blade file '{path}'.")
+                php, script = _blade_embedded_js(javascript, len(line_prefix), path)
+                scripts.append(script)
+                replacements.append((source_offset, source_offset + len(raw_expression), php))
+            else:
+                scripts.append((line_prefix + javascript, []))
             removed = content[absolute_start:absolute_end]
             blanked = "".join("\n" if character == "\n" else " " for character in removed)
             content = content[:absolute_start] + blanked + content[absolute_end:]
@@ -503,7 +531,9 @@ def _blade_sources(content, path):
                         directive_stack.append(name)
                     prefix = "<?php "
                     suffix = "; ?>"
-                    if name in {"if", "elseif", "unless", "while", "foreach", "switch", "can", "cannot", "canany", "cannotany"}:
+                    if name == "livewire":
+                        prefix, suffix = "<?php livewire(", "); ?>"
+                    elif name in {"if", "elseif", "unless", "while", "foreach", "switch", "can", "cannot", "canany", "cannotany"}:
                         keyword = "if" if name == "unless" else name
                         expression = content[cursor + 1:close_at]
                         if name == "unless":

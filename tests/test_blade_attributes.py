@@ -19,6 +19,31 @@ class BladeAttributeTests(unittest.TestCase):
             "path_changed": False,
         }])
 
+    def test_dotted_component_names_keep_attribute_checks(self):
+        tag = '<x-filament-panels::sidebar.group x-show="open" />'
+        self.assertEqual(self.verify(tag), [])
+        diagnostics = self.verify('<x-menu.item.icon\n x-show="quantidade" />')
+        self.assertTrue(any("header.blade.php:2:" in item and "'quantidade'" in item
+                            for item in diagnostics), diagnostics)
+
+    def test_sidebar_expressions_preserve_php_and_javascript_checks(self):
+        source = r'''<x-menu.item {{-- hint --}} x-cloak="-lg" x-effect="open()"
+            x-data="{ count: @js($quantidade), total: valor }" />
+            <a {{ \Filament\Support\generate_href_html($endereco) }}></a>
+            @livewire(Menu::class, [$produto])
+            <script @if (filled($cspNonce)) nonce="{{ $cspNonce }}" @endif>
+                const result = @js($pedidos);
+            </script>'''
+        diagnostics = self.verify(source)
+        for line, word in [(2, "quantidade"), (2, "valor"), (3, "endereco"), (4, "produto"), (6, "pedidos")]:
+            self.assertTrue(any(f"header.blade.php:{line}:" in item and f"'{word}'" in item
+                                for item in diagnostics), diagnostics)
+
+    def test_invalid_component_and_interpolation_fail_closed(self):
+        for source in ('<x-menu..item />', '<div x-data="@js()" />', '<div x-show="\'@js($open)\'" />'):
+            with self.assertRaises(policy.LanguageCheckError):
+                self.verify(source)
+
     def test_supported_alpine_and_event_attributes_allow_english_code(self):
         for attribute in (
             'x-data="{ open: false, orderCount: 0 }"',
